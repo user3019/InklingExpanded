@@ -7,7 +7,7 @@ import { normalizeToolbarLayout } from './annotate/toolbarLayout';
 import { collectAnnotations } from './extract/extract';
 import { extractionNotePath, mergeIntoNote, renderExtraction } from './extract/extractFormat';
 import { compactInkBlocks } from './markdown/compactInkBlocks';
-import { registerInkBlock } from './markdown/inkBlock';
+import { registerInkBlock, saveInkBlocksNow } from './markdown/inkBlock';
 import { inkFilePathFor } from './markdown/inkFilePath';
 import { registerNoteCreation } from './noteCreation';
 import { attachThumbnailDrag, attachThumbnailMenu, openManagePages } from './pageMenu';
@@ -70,6 +70,18 @@ export default class InklingPlugin extends Plugin {
 		this.configureAnnotationWriterWorker();
 
 		this.registerView(VIEW_TYPE_PDF, (leaf) => new PdfAnnotateView(leaf, this.toolState, () => this.settings));
+
+		// Sent to the background — another app opened, the screen turned off —
+		// everything waiting to be saved is saved now. Android and iOS end an
+		// app in the background when they need its memory, without a word to
+		// it, and a save that was still waiting for the pen to rest went with it.
+		this.registerDomEvent(activeDocument, 'visibilitychange', () => {
+			if (activeDocument.visibilityState !== 'hidden') return;
+			saveInkBlocksNow();
+			for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_PDF)) {
+				if (leaf.view instanceof PdfAnnotateView) void leaf.view.flushPendingWrites();
+			}
+		});
 		registerNoteCreation(this, () => ({
 			template: this.settings.defaultTemplate,
 			pageSize: this.settings.pageSize,

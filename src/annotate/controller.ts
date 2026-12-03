@@ -1,9 +1,11 @@
 import { Notice } from 'obsidian';
 import { eraseAt } from './eraser';
+import { wrapText } from './textWrap';
 import {
 	boundingBox,
 	clampPointToBounds,
 	clampTranslation,
+	normalizeRect,
 	distance,
 	hitTestAnnotation,
 	polygonSelectsAnnotation,
@@ -38,7 +40,7 @@ import {
 import { cropPicture, cropRegion } from './pictureCrop';
 import { attachSelectionCatcher } from './selectionCatcher';
 import { AnnotationStore } from './store';
-import { HistoryStack } from './history';
+import { HistoryStack, type HistoryEntry } from './history';
 import type { ToolbarLayout } from './toolbarLayout';
 import { ToolState, type ShapeOptions } from './toolState';
 import {
@@ -54,7 +56,9 @@ import {
 	StrokeAnnotation,
 	ToolType,
 	isLockedPicture,
+	TEXT_FONT_FAMILY,
 	TEXT_LINE_HEIGHT,
+	textBlockSize,
 	type TextAnnotation,
 } from './types';
 
@@ -483,9 +487,28 @@ export class AnnotationController {
 	// this is purely a resolution/coordinate-space migration — the on-disk
 	// PDF-space representation is unchanged, so it must not register as an
 	// edit (no history entry, no autosave).
-	resizePage(pageNumber: number, width: number, height: number, annotations: Annotation[]): void {
+	//
+	// Given a function rather than the annotations, it carries everything
+	// held in the old space across with it: the page, a text box still being
+	// typed, and every undo and redo entry for the page. Those entries are
+	// whole pages as they were, and one left in the old space put the whole
+	// page back at the wrong size on the next undo — saved that way, so a
+	// page of notes came back three times too large, most of it off the page.
+	resizePage(pageNumber: number, width: number, height: number, annotations: Annotation[] | ((annotation: Annotation) => Annotation)): void {
 		const mount = this.pages.get(pageNumber);
 		if (!mount) return;
+		let next: Annotation[];
+		if (typeof annotations === 'function') {
+			if (this.textEditor?.pageNumber === pageNumber) this.finishTextEditor();
+			next = this.store.getPage(pageNumber).map(annotations);
+			const { undo, redo } = this.history.snapshot();
+			const carry = (entry: HistoryEntry): HistoryEntry =>
+				entry.pageNumber === pageNumber ? { ...entry, before: entry.before.map(annotations), after: entry.after.map(annotations) } : entry;
+			this.history.restore({ undo: undo.map(carry), redo: redo.map(carry) });
+			this.carryPlaces(pageNumber, annotations);
+		} else {
+			next = annotations;
+		}
 		mount.base.canvas.width = width;
 		mount.base.canvas.height = height;
 		mount.overlayCanvas.width = width;
@@ -496,8 +519,60 @@ export class AnnotationController {
 		}
 		mount.width = width;
 		mount.height = height;
-		this.store.setPageLive(pageNumber, annotations);
+		this.store.setPageLive(pageNumber, next);
 		this.redrawOverlay(pageNumber);
+	}
+
+	// The places on a page held between gestures — a crop being set, a paste
+	// on offer, a press being held, where the pen last was — into a page's
+	// new space, by way of the same mapping its ink takes.
+	private carryPlaces(pageNumber: number, reproject: (annotation: Annotation) => Annotation): void {
+		const point = (p: Point): Point => {
+			const moved = reproject({ id: '', kind: 'stroke', tool: 'pen', color: '', width: 1, points: [p] });
+			return moved.kind === 'stroke' ? (moved.points[0] ?? p) : p;
+		};
+		const rect = (r: Rect): Rect => normalizeRect(point({ x: r.minX, y: r.minY }), point({ x: r.maxX, y: r.maxY }));
+		if (this.cropping?.pageNumber === pageNumber) {
+			this.cropping = { ...this.cropping, picture: rect(this.cropping.picture), rect: rect(this.cropping.rect) };
+		}
+		if (this.pasteOffer?.pageNumber === pageNumber) this.pasteOffer = { ...this.pasteOffer, at: point(this.pasteOffer.at) };
+		if (this.lastPointer?.pageNumber === pageNumber) this.lastPointer = { ...this.lastPointer, point: point(this.lastPointer.point) };
+		if (this.longPress?.pageNumber === pageNumber) this.longPress = { ...this.longPress, at: point(this.longPress.at) };
+		if (this.catcher?.pageNumber === pageNumber && this.catcherLast) this.catcherLast = point(this.catcherLast);
+		if (this.eraserCursor?.pageNumber === pageNumber) this.eraserCursor = null;
+	}
+
+	// Room between a text's right edge and the page's.
+	private textMargin(size: number): number {
+		return size * 0.5;
+	}
+
+	// The text with its lines ending where the box showed them ending: at the
+	// page's right edge.
+	private wrapToPage(pageNumber: number, text: string, at: Point, size: number): string {
+		const mount = this.pages.get(pageNumber);
+		if (!mount || !text) return text;
+		const ctx = mount.base;
+		ctx.save();
+		ctx.font = `${size}px ${TEXT_FONT_FAMILY}`;
+		const measure = (line: string) => {
+			const measured = typeof ctx.measureText === 'function' ? ctx.measureText(line).width : 0;
+			// A canvas that cannot measure — a test's — gets the same rough
+			// width textBlockSize reckons with.
+			return measured > 0 || line === '' ? measured : textBlockSize(line, size).width;
+		};
+		try {
+			return wrapText(text, mount.width - at.x - this.textMargin(size), measure);
+		} finally {
+			ctx.restore();
+		}
+	}
+
+	// A text box still open, typed into its page. Before anything saves the
+	// page and then takes the page away — closing the note, reloading it —
+	// or the text would be committed after the save, into nothing.
+	commitTextInput(): void {
+		this.finishTextEditor();
 	}
 
 	getCanManagePages(): boolean {
@@ -1582,8 +1657,11 @@ export class AnnotationController {
 		const cssPerCanvas = shownWidth > 0 ? shownWidth / mount.width : 1;
 		const element = mount.content.createEl('textarea', { cls: 'inkling-text-editor' });
 		element.value = existing?.text ?? '';
-		element.wrap = 'off';
+		element.wrap = 'soft';
 		element.rows = 1;
+		// As far as the page's right edge, where it wraps: past it, what was
+		// typed went on off the page, cut off and out of sight.
+		const roomCss = Math.max((mount.width - at.x - this.textMargin(size)) * cssPerCanvas, 40);
 		element.setAttribute('aria-label', 'Text');
 		element.setCssProps({
 			'--inkling-text-left': `${(at.x / mount.width) * 100}%`,
@@ -1592,11 +1670,14 @@ export class AnnotationController {
 			'--inkling-text-color': color,
 		});
 		const fit = () => {
+			// The width the text would take on one line each, up to the room
+			// there is; then the height it takes wrapped to that.
+			element.wrap = 'off';
 			element.setCssProps({ '--inkling-text-width': '1px', '--inkling-text-height': '1px' });
-			element.setCssProps({
-				'--inkling-text-width': `${element.scrollWidth + 12}px`,
-				'--inkling-text-height': `${element.scrollHeight + 2}px`,
-			});
+			const natural = element.scrollWidth + 12;
+			element.wrap = 'soft';
+			element.setCssProps({ '--inkling-text-width': `${Math.min(natural, roomCss)}px` });
+			element.setCssProps({ '--inkling-text-height': `${element.scrollHeight + 2}px` });
 		};
 		element.addEventListener('input', fit);
 		element.addEventListener('blur', () => this.finishTextEditor());
@@ -1624,7 +1705,7 @@ export class AnnotationController {
 		// First, because removing a focused element fires its blur.
 		this.textEditor = null;
 		const { pageNumber, element, before, existing, at, size, color } = editor;
-		const text = element.value.replace(/\s+$/, '');
+		const text = this.wrapToPage(pageNumber, element.value.replace(/\s+$/, ''), at, size);
 		element.remove();
 		if (cancel || this.readOnly) {
 			this.store.setPageLive(pageNumber, before);

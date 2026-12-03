@@ -706,6 +706,7 @@ export class PdfAnnotateView extends FileView {
 	// the file from disk, so without this the last minute of highlighting
 	// is simply missing from the note it produces.
 	async flushPendingWrites(): Promise<void> {
+		this.controller.commitTextInput();
 		await this.flushAnnotationsIfDirty(this.currentFile);
 	}
 
@@ -912,6 +913,7 @@ export class PdfAnnotateView extends FileView {
 		// that gap so a still-debouncing edit can never be silently lost —
 		// this is what "erase/edit works, then reverts on reopen" traced
 		// back to.
+		this.controller.commitTextInput();
 		await this.flushAnnotationsIfDirty(this.currentFile);
 		// A save that found the file changed by another device leaves its ink
 		// dirty for that change to be taken in first. Taken in now, and the
@@ -1177,6 +1179,7 @@ export class PdfAnnotateView extends FileView {
 		// and the teardown below then threw the unsaved ink away.
 		this.unloading = true;
 		try {
+			this.controller.commitTextInput();
 			await this.flushAnnotationsIfDirty(file);
 			if (file && this.dirtyPages.size > 0 && (await this.changedOnDisk(file))) {
 				await this.pullRemote(file, true);
@@ -1710,6 +1713,12 @@ export class PdfAnnotateView extends FileView {
 			sharper.width = newViewport.width;
 			sharper.height = newViewport.height;
 			await page.render({ canvas: sharper, viewport: newViewport, annotationMode: AnnotationMode.ENABLE }).promise;
+			// Never under a pen that is down. The stroke it is drawing is in
+			// the page's present space, and would be finished in the new one
+			// at the wrong size; so the swap waits for it to lift.
+			while (token === this.renderToken && this.controller.isGestureActive()) {
+				await new Promise((resolve) => window.setTimeout(resolve, GROW_IDLE_POLL_MS));
+			}
 			if (token !== this.renderToken) return;
 			// Recycled out from under this while it rendered (see
 			// releasePage): resizePage below would no-op with no mount to
@@ -1723,11 +1732,9 @@ export class PdfAnnotateView extends FileView {
 
 			// Existing strokes are in the *old* render's canvas-space — round
 			// them through PDF space (invariant regardless of render scale)
-			// into the new one, via the same two helpers used for saving.
-			const reprojected = this.controller
-				.getPageAnnotations(pageNumber)
-				.map((a) => toCanvasSpace(toPdfSpace(a, oldViewport), newViewport));
-			this.controller.resizePage(pageNumber, newViewport.width, newViewport.height, reprojected);
+			// into the new one, via the same two helpers used for saving. The
+			// controller carries its undo history across the same way.
+			this.controller.resizePage(pageNumber, newViewport.width, newViewport.height, (a) => toCanvasSpace(toPdfSpace(a, oldViewport), newViewport));
 
 			this.viewports.set(pageNumber, newViewport);
 			this.renderedScales.set(pageNumber, targetScale);
@@ -2694,14 +2701,10 @@ export class PdfAnnotateView extends FileView {
 			// Placed by fractions of the old page, which the new one is not.
 			this.removeDetail(1);
 			const reproject = (annotation: Annotation) => toCanvasSpace(toPdfSpace(annotation, oldViewport), viewport);
-			const annotations = this.controller.getPageAnnotations(1).map(reproject);
-			this.history.restore(this.history.snapshot(), (entry) =>
-				entry.pageNumber === 1 ? { ...entry, before: entry.before.map(reproject), after: entry.after.map(reproject) } : entry,
-			);
 
 			sizePlaceholder(placeholder, layoutViewport.width, layoutViewport.height);
 			oldCanvas.replaceWith(canvas);
-			this.controller.resizePage(1, viewport.width, viewport.height, annotations);
+			this.controller.resizePage(1, viewport.width, viewport.height, reproject);
 			this.viewports.set(1, viewport);
 			this.pageCanvases.set(1, canvas);
 			this.renderedScales.set(1, scale);
