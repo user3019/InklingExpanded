@@ -191,7 +191,10 @@ export class ManagePagesModal extends Modal {
 		el.dataset.page = String(page);
 		el.toggleClass('is-focus', page === this.focusPage && !copy);
 
-		const handle = el.createEl('button', { cls: 'inkling-layout-handle' });
+		// is-grip-only: this handle holds a grip and nothing else, unlike the
+		// toolbar editor's, which also shows the tool's icon. A class rather
+		// than :has(), which invalidates broadly enough to cost real time.
+		const handle = el.createEl('button', { cls: 'inkling-layout-handle is-grip-only' });
 		handle.type = 'button';
 		setIconOrText(handle.createSpan({ cls: 'inkling-layout-grip' }), 'grip-vertical', '⋮⋮');
 		setTooltip(handle, `Move page ${page}`);

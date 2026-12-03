@@ -1230,8 +1230,7 @@ export class AnnotationController {
 		// All of it kept: nothing to do.
 		if (region.x === 0 && region.y === 0 && region.width === picture.picture.width && region.height === picture.picture.height) return;
 		try {
-			const doc = this.pages.get(pageNumber)?.base.canvas.ownerDocument ?? document;
-			const pixels = await cropPicture(picture.picture, region, doc);
+			const pixels = await cropPicture(picture.picture, region);
 			const before = this.store.getPage(pageNumber);
 			const current = before.find((a) => a.id === id);
 			// Moved, sized, cropped or gone in the meantime — from another

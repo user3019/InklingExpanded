@@ -75,13 +75,16 @@ export function chooseDeviceFile(doc: Document, accept: string): Promise<File | 
 // MAX_PICTURE_SIDE, and stored as JPEG — or as raw pixels where something in
 // it is see-through, which JPEG cannot hold. Throws for a file this platform
 // cannot decode.
-export async function preparePicture(blob: Blob, doc: Document): Promise<PicturePixels> {
+export async function preparePicture(blob: Blob): Promise<PicturePixels> {
 	const bitmap = await createImageBitmap(blob);
 	try {
 		const scale = Math.min(1, MAX_PICTURE_SIDE / Math.max(bitmap.width, bitmap.height));
 		const width = Math.max(1, Math.round(bitmap.width * scale));
 		const height = Math.max(1, Math.round(bitmap.height * scale));
-		const canvas = doc.createElement('canvas');
+		// Obsidian's own global createEl, which makes a detached element. Not
+		// Node#createEl, which appends to the node it is called on — a canvas
+		// appended to a Document throws, and this one never enters the page.
+		const canvas = createEl('canvas');
 		canvas.width = width;
 		canvas.height = height;
 		const ctx = canvas.getContext('2d');

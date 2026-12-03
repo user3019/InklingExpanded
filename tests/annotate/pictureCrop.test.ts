@@ -28,7 +28,7 @@ describe('the pixels a crop keeps', () => {
 	});
 
 	it('cuts raw pixels row by row', async () => {
-		const cut = await cropPicture(pixels(), { x: 1, y: 1, width: 2, height: 1 }, document);
+		const cut = await cropPicture(pixels(), { x: 1, y: 1, width: 2, height: 1 });
 		expect(cut.format).toBe('rgba');
 		expect([cut.width, cut.height]).toEqual([2, 1]);
 		expect([...cut.data]).toEqual([50, 0, 0, 255, 60, 0, 0, 255]);
