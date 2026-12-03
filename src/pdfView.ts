@@ -3263,7 +3263,7 @@ export class PdfAnnotateView extends FileView {
 
 		let picture;
 		try {
-			picture = await preparePicture(blob, this.contentEl.ownerDocument);
+			picture = await preparePicture(blob);
 		} catch (error) {
 			console.error('Inkling: failed to read a picture.', error);
 			new Notice(`Inkling: could not read ${name} as a picture on this device.`);

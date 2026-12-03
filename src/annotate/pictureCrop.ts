@@ -24,7 +24,7 @@ export function cropRegion(picture: PicturePixels, shown: Rect, crop: Rect): { x
 
 // Raw pixels are copied row by row; a JPEG is decoded, cut and encoded
 // again — at a high quality, since it was compressed once already.
-export async function cropPicture(picture: PicturePixels, region: { x: number; y: number; width: number; height: number }, doc: Document): Promise<PicturePixels> {
+export async function cropPicture(picture: PicturePixels, region: { x: number; y: number; width: number; height: number }): Promise<PicturePixels> {
 	if (picture.format === 'rgba') {
 		const data = new Uint8Array(region.width * region.height * 4);
 		for (let row = 0; row < region.height; row++) {
@@ -36,7 +36,9 @@ export async function cropPicture(picture: PicturePixels, region: { x: number; y
 
 	const bitmap = await createImageBitmap(new Blob([new Uint8Array(picture.data)], { type: 'image/jpeg' }));
 	try {
-		const canvas = doc.createElement('canvas');
+		// See preparePicture in importing.ts: the global createEl, which makes
+		// a detached element, rather than Node#createEl, which appends.
+		const canvas = createEl('canvas');
 		canvas.width = region.width;
 		canvas.height = region.height;
 		const ctx = canvas.getContext('2d');

@@ -1726,7 +1726,7 @@
 	background: var(--background-primary);
 }
 
-.inkling-layout-modal button.inkling-layout-handle:has(> .inkling-layout-grip:only-child) {
+.inkling-layout-modal button.inkling-layout-handle.is-grip-only {
 	min-width: 44px;
 	justify-content: center;
 }
