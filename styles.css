@@ -1773,7 +1773,8 @@
 	line-height: 1.25;
 	overflow: hidden;
 	resize: none;
-	white-space: pre;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
 }
 
 .inkling-shape-picker {

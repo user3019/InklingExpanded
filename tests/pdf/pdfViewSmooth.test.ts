@@ -259,6 +259,135 @@ describe('the PDF view', () => {
 		expect(internals.pageCanvases.get(1)).toBe(now);
 	});
 
+	describe('sharpening a page with ink on it', () => {
+		const flat = {
+			width: 600,
+			height: 800,
+			scale: 1,
+			convertToPdfPoint: (x: number, y: number) => [x, y],
+			convertToViewportPoint: (x: number, y: number) => [x, y],
+		};
+		const stroke = (id: string, y: number) =>
+			({ id, kind: 'stroke', tool: 'pen', color: '#1e1e1e', width: 2, points: [{ x: 100, y }, { x: 200, y }] }) as const;
+
+		function withInk() {
+			const { internals, contentEl } = open();
+			const placeholder = page(contentEl, 1, 0);
+			const old = placeholder.querySelector('canvas') as HTMLCanvasElement;
+			old.width = 600;
+			internals.pageCanvases.set(1, old);
+			internals.renderedPages.add(1);
+			internals.viewports.set(1, flat);
+			internals.baseScales.set(1, 1);
+			internals.renderedScales.set(1, 1);
+			internals.controller.mountPage(1, placeholder, 600, 800);
+			const controller = internals.controller as unknown as {
+				place(page: number, annotation: unknown): void;
+				undo(): void;
+				redo(): void;
+				getPageAnnotations(page: number): { id: string; points?: { x: number; y: number }[]; width: number }[];
+				isGestureActive(): boolean;
+			};
+			controller.place(1, stroke('first', 100));
+			controller.place(1, stroke('second', 200));
+			internals.pdf = {
+				getPage: async () => ({
+					getViewport: ({ scale }: { scale: number }) => ({
+						scale,
+						width: 600 * scale,
+						height: 800 * scale,
+						convertToPdfPoint: (x: number, y: number) => [x / scale, y / scale],
+						convertToViewportPoint: (x: number, y: number) => [x * scale, y * scale],
+					}),
+					render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+					getTextContent: async () => ({ items: [] }),
+				}),
+			};
+			return { internals, controller };
+		}
+
+		it('keeps undo and redo at the page\'s new size', async () => {
+			const { internals, controller } = withInk();
+			await internals.upgradeResolution(1, 3);
+			expect(controller.getPageAnnotations(1).map((a) => a.points?.[0]?.y)).toEqual([300, 600]);
+
+			// Undone after the page changed scale, the rest of the page used to
+			// come back in the old scale: a third of the size here, and three
+			// times the size in the file the other way round.
+			controller.undo();
+			expect(controller.getPageAnnotations(1).map((a) => [a.id, a.points?.[0]?.x, a.points?.[0]?.y, a.width])).toEqual([['first', 300, 300, 6]]);
+			controller.redo();
+			expect(controller.getPageAnnotations(1).map((a) => a.points?.[0]?.y)).toEqual([300, 600]);
+		});
+
+		it('moves a paste on offer and a crop being set along with the page', async () => {
+			const { internals, controller } = withInk();
+			const state = controller as unknown as {
+				pasteOffer: { pageNumber: number; at: { x: number; y: number } } | null;
+				cropping: { pageNumber: number; id: string; picture: { minX: number; minY: number; maxX: number; maxY: number }; rect: { minX: number; minY: number; maxX: number; maxY: number } } | null;
+			};
+			// The picture being cropped, which a crop is dropped without.
+			(controller as unknown as { place(page: number, a: unknown): void }).place(1, {
+				id: 'p',
+				kind: 'image',
+				color: '#000000',
+				width: 1,
+				start: { x: 10, y: 10 },
+				end: { x: 110, y: 60 },
+				picture: { format: 'rgba', width: 1, height: 1, data: new Uint8Array([255, 0, 0, 255]) },
+			});
+			state.pasteOffer = { pageNumber: 1, at: { x: 50, y: 60 } };
+			state.cropping = { pageNumber: 1, id: 'p', picture: { minX: 10, minY: 10, maxX: 110, maxY: 60 }, rect: { minX: 20, minY: 20, maxX: 100, maxY: 50 } };
+			await internals.upgradeResolution(1, 3);
+			expect(state.pasteOffer?.at).toEqual({ x: 150, y: 180 });
+			expect(state.cropping?.rect).toEqual({ minX: 60, minY: 60, maxX: 300, maxY: 150 });
+			expect(state.cropping?.picture).toEqual({ minX: 30, minY: 30, maxX: 330, maxY: 180 });
+		});
+
+		it('saves text still being typed when the note is saved to be closed', async () => {
+			const { internals, controller } = withInk();
+			(controller as unknown as { startTextAt(page: number, at: { x: number; y: number }): void }).startTextAt(1, { x: 40, y: 40 });
+			const box = document.querySelector<HTMLTextAreaElement>('.inkling-text-editor');
+			expect(box).not.toBeNull();
+			if (box) box.value = 'Remember the meeting';
+			await (internals as unknown as { flushPendingWrites(): Promise<void> }).flushPendingWrites();
+			expect(controller.getPageAnnotations(1).some((a) => (a as { text?: string }).text === 'Remember the meeting')).toBe(true);
+			expect(document.querySelector('.inkling-text-editor')).toBeNull();
+		});
+
+		it('wraps text typed near the right edge, so none of it runs off the page', async () => {
+			const { internals, controller } = withInk();
+			(controller as unknown as { setTool(tool: string): void }).setTool('text');
+			(controller as unknown as { startTextAt(page: number, at: { x: number; y: number }): void }).startTextAt(1, { x: 400, y: 40 });
+			const box = document.querySelector<HTMLTextAreaElement>('.inkling-text-editor');
+			if (box) box.value = 'The quick brown fox jumps over the lazy dog and keeps on running';
+			await (internals as unknown as { flushPendingWrites(): Promise<void> }).flushPendingWrites();
+			const typed = controller.getPageAnnotations(1).find((a) => (a as { text?: string }).text !== undefined) as unknown as {
+				text: string;
+				width: number;
+				at: { x: number };
+			};
+			expect(typed.text.split('\n').length).toBeGreaterThan(1);
+			const { textBlockSize } = await import('../../src/annotate/types');
+			for (const line of typed.text.split('\n')) expect(typed.at.x + textBlockSize(line, typed.width).width).toBeLessThanOrEqual(600);
+			expect(typed.text.replace(/\n/g, ' ')).toBe('The quick brown fox jumps over the lazy dog and keeps on running');
+		});
+
+		it('waits for the pen to lift before changing the page\'s scale', async () => {
+			const { internals, controller } = withInk();
+			let penDown = true;
+			vi.spyOn(controller, 'isGestureActive').mockImplementation(() => penDown);
+			let done = false;
+			const upgrading = internals.upgradeResolution(1, 3).then(() => (done = true));
+			await new Promise((resolve) => window.setTimeout(resolve, 120));
+			expect(done).toBe(false);
+			expect(internals.viewports.get(1)).toBe(flat);
+			penDown = false;
+			await upgrading;
+			expect(controller.getPageAnnotations(1).map((a) => a.points?.[0]?.y)).toEqual([300, 600]);
+		});
+	});
+
 	it('holds its zoom, its place and a picture of the pages through a reload', () => {
 		const { internals, contentEl } = open();
 		internals.viewZoomLevel = 1.5;

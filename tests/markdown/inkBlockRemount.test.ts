@@ -55,3 +55,23 @@ describe('a block rebuilt by its own save', () => {
 		expect(note.block(0).isMounted()).toBe(true);
 	});
 });
+
+describe('a block torn down while the pen is still on it', () => {
+	it('still saves the strokes already finished', async () => {
+		note = mountNote({ blocks: [{ id: 'ink-pen-down' }], openInEditor: true });
+		note.block(0).reveal();
+		note.block(0).openForEditing();
+		note.block(0).drawStroke([
+			[100, 100],
+			[150, 120],
+		]);
+		// The next stroke has begun when the section goes: scrolled away, or
+		// the note closed, mid-word.
+		note.block(0).pointer('pointerdown', 200, 100, { pointerType: 'pen' });
+		note.block(0).pointer('pointermove', 220, 110, { pointerType: 'pen' });
+		note.unmount();
+		await note.settle();
+		expect(note.strokeCountIn(0)).toBe(1);
+	});
+});
+

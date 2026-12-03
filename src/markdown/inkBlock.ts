@@ -28,6 +28,17 @@ import { InkRescueStore, browserRescueStorage } from './inkRecovery';
 // note, and handwriting arrives as a burst of short strokes.
 const WRITE_DEBOUNCE_MS = 800;
 
+// Every block on screen, for saving them all at once when the app is sent
+// to the background (see saveInkBlocksNow).
+const liveBlocks = new Set<InkBlockView>();
+
+// What every block has waiting, written now. On a phone or tablet an app in
+// the background can be ended without warning, and a block's save waits
+// for the pen to rest first.
+export function saveInkBlocksNow(): void {
+	for (const block of liveBlocks) block.saveNow();
+}
+
 // How long to wait before retrying a write that landed mid-gesture. Saving
 // rewrites the block's source, which makes Obsidian re-render it — doing
 // that under a pen still on the surface would yank the drawing surface out
@@ -371,6 +382,7 @@ class InkBlockView implements StorageHost {
 		penButton?: () => 'eraser' | 'highlighter' | 'select' | 'none',
 	) {
 		this.blockId = storage.blockId;
+		liveBlocks.add(this);
 		// Until the storage shows something. Its size is what the block holds
 		// space with, so a block waiting on a file reserves the default.
 		this.data = { ...emptyInkBlock(), id: this.blockId };
@@ -1042,7 +1054,20 @@ class InkBlockView implements StorageHost {
 		this.writeHandle = window.setTimeout(() => void this.write(), WRITE_DEBOUNCE_MS);
 	}
 
-	private async write(): Promise<void> {
+	// The save waiting, if there is one, done now — with any text still being
+	// typed put into the drawing first.
+	saveNow(): void {
+		if (this.detached) return;
+		this.controller.commitTextInput();
+		if (this.writeHandle === null) return;
+		window.clearTimeout(this.writeHandle);
+		void this.write(true);
+	}
+
+	// `now` is a save that cannot wait for a pen to lift: the block is going,
+	// or the app is. The strokes already finished are saved either way; only
+	// the one being drawn, if any, is not.
+	private async write(now = false): Promise<void> {
 		this.writeHandle = null;
 		if (this.detached || !this.loaded) return;
 
@@ -1064,7 +1089,7 @@ class InkBlockView implements StorageHost {
 		// Saving can re-render this block; doing that mid-stroke would destroy
 		// the surface the stroke is being drawn on. Gestures are short, so
 		// waiting one out costs nothing.
-		if (this.controller.isGestureActive()) {
+		if (!now && this.controller.isGestureActive()) {
 			this.writeHandle = window.setTimeout(() => void this.write(), GESTURE_RETRY_MS);
 			return;
 		}
@@ -1139,13 +1164,19 @@ class InkBlockView implements StorageHost {
 		}
 		for (const observer of this.observers) observer.disconnect();
 		this.observers = [];
+		liveBlocks.delete(this);
+		// Text still being typed goes into the drawing first: the teardown
+		// below would commit it after this save, into a store being thrown
+		// away.
+		this.controller.commitTextInput();
 		if (this.writeHandle !== null) {
 			window.clearTimeout(this.writeHandle);
 			this.writeHandle = null;
 			// Flush before tearing down, or ink drawn in the last moment
 			// before a re-render (scrolling far enough away is enough to
-			// cause one) would be lost.
-			void this.write();
+			// cause one) would be lost — now, even with a pen still down,
+			// since there is no later to wait for.
+			void this.write(true);
 		}
 		this.detached = true;
 		this.storage.close();
