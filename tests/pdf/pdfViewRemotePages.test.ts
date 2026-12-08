@@ -187,6 +187,20 @@ describe('a note changing on two devices at once', () => {
 		expect(internals.onLoadFile).toHaveBeenCalled();
 	});
 
+	it('waits for the pen to lift before merging, and merges then', async () => {
+		const { internals, remote } = await open();
+		let penDown = true;
+		vi.spyOn(internals.controller as unknown as { isGestureActive(): boolean }, 'isGestureActive').mockImplementation(() => penDown);
+		await remote((doc) => writeInklingAnnotations(doc, 1, [stroke('ink-b', 600), stroke('ink-theirs', 400)]));
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(internals.controller.getPageAnnotations(2).map((a) => a.id)).toEqual(['ink-b']);
+
+		penDown = false;
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(internals.controller.getPageAnnotations(2).map((a) => a.id).sort()).toEqual(['ink-b', 'ink-theirs']);
+		expect(internals.onLoadFile).not.toHaveBeenCalled();
+	});
+
 	it('shows a page turned there, keeping ink not saved yet on it', async () => {
 		const { internals, onDiskPages, remote } = await open();
 		internals.controller.place(1, onScreen(stroke('ink-ours', 500)));

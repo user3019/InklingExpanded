@@ -459,8 +459,16 @@ export class AnnotationController {
 	// here, so it is no step of undo; and the page's undo history goes,
 	// since every entry in it is a whole page as it was before, and undoing
 	// one now would take the other device's ink off with it.
+	//
+	// A stroke, shape or lasso being drawn stays in hand: it holds only its
+	// own points, and lands on the merged page when the pen lifts. It used
+	// to be dropped, so a line being written when the other device's save
+	// arrived simply stopped. A gesture that holds the page as it was — an
+	// erase, a move, a resize — cannot go on, since finishing it would put
+	// that page back over the merge.
 	replacePage(pageNumber: number, annotations: Annotation[]): void {
-		if (this.drag?.pageNumber === pageNumber) this.drag = null;
+		const kind = this.drag?.pageNumber === pageNumber ? this.drag.mode.kind : null;
+		if (kind !== null && kind !== 'draw' && kind !== 'shape' && kind !== 'lasso') this.drag = null;
 		if (this.selection.pageNumber === pageNumber) this.selection = { pageNumber: -1, ids: new Set() };
 		const { undo, redo } = this.history.snapshot();
 		const elsewhere = (entry: { pageNumber: number }) => entry.pageNumber !== pageNumber;

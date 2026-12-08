@@ -2897,6 +2897,16 @@ export class PdfAnnotateView extends FileView {
 			}, REMOTE_SETTLE_MS);
 			return false;
 		}
+		// Nor under a pen that is down. A line being written goes on through a
+		// merge, but an erase or a move holds the page as it was and would be
+		// cut short by one; the merge loses nothing by waiting for the pen.
+		if (!force && this.controller.isGestureActive()) {
+			this.remoteHandle ??= window.setTimeout(() => {
+				this.remoteHandle = null;
+				void this.pullRemote(file);
+			}, REMOTE_SETTLE_MS);
+			return false;
+		}
 		const token = this.renderToken;
 		while (this.saving) await this.saving.catch(() => undefined);
 		if (token !== this.renderToken || file !== this.currentFile || !this.pdf) return false;
